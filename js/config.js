@@ -2,12 +2,22 @@
    PatunganPrint — config.js
    Konfigurasi harga, katalog ATK, PIN mitra, utilitas, dan LAYER PENYIMPANAN.
 
-   Layer penyimpanan (PPStore) sengaja dibuat async (Promise) supaya nanti
-   tinggal diganti ke Supabase tanpa mengubah student.js / mitra.js.
-   - Metadata pesanan : localStorage  (key: pp_orders)
-   - File PDF asli    : IndexedDB     (db: patungan-print, store: files)
-   - Sinkron antar tab: BroadcastChannel + fallback event "storage"
+   Layer penyimpanan (PPStore) punya 2 mode, dipilih otomatis:
+   1. MODE SUPABASE (online, antar perangkat) -> jika SUPABASE_URL & SUPABASE_KEY diisi
+      - Pesanan : tabel public.orders
+      - PDF     : Storage bucket "pdf"
+      - Realtime: Supabase Realtime (postgres_changes)
+   2. MODE LOKAL (offline, 1 browser saja) -> jika kosong
+      - Pesanan : localStorage, PDF: IndexedDB, sinkron: BroadcastChannel
    ========================================================================== */
+
+/* ==== ISI DENGAN DATA PROJECT SUPABASE KAMU ====
+   Supabase Dashboard -> tombol "Connect" (atau Settings -> API Keys).
+   SUPABASE_KEY = Publishable key (sb_publishable_...) atau legacy "anon" key.
+   JANGAN PERNAH isi dengan secret / service_role key! */
+const SUPABASE_URL = 'https://dbtqhwjknujtqyxfirdb.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_GS9OwnMuIB7rCEs4f5d0rg_jZzRrlEm';
+const SUPABASE_BUCKET = 'pdf';
 
 const PP_CONFIG = {
   APP_NAME: 'PatunganPrint',
@@ -126,9 +136,10 @@ const PPUtils = {
 };
 
 /* --------------------------------------------------------------------------
-   PPStore — layer penyimpanan data (localStorage + IndexedDB)
+   PPStore — layer penyimpanan data
    --------------------------------------------------------------------------
-   API (semua async):
+   API (semua async, sama untuk kedua mode):
+     PPStore.mode                        -> 'supabase' | 'local'
      PPStore.getOrders()                 -> Array pesanan (terbaru dulu)
      PPStore.getOrder(code)              -> Objek pesanan / null
      PPStore.createOrder(order, file)    -> simpan pesanan + file PDF
@@ -136,20 +147,10 @@ const PPUtils = {
      PPStore.getFile(code)               -> Blob PDF / null
      PPStore.clearAll()                  -> hapus semua data demo
      PPStore.subscribe(fn)               -> dengarkan perubahan (real-time)
-
-   >>> MIGRASI KE SUPABASE (nanti) <<<
-   1. Tambahkan <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-   2. const sb = supabase.createClient('https://XXXX.supabase.co', 'ANON_KEY');
-   3. Ganti isi fungsi berikut:
-      getOrders   : const { data } = await sb.from('orders').select('*').order('created_at', { ascending: false });
-      createOrder : await sb.storage.from('pdf').upload(`${order.code}.pdf`, file);
-                    await sb.from('orders').insert(order);
-      updateOrder : await sb.from('orders').update(patch).eq('code', code);
-      getFile     : const { data } = await sb.storage.from('pdf').download(`${code}.pdf`);
-      subscribe   : sb.channel('orders').on('postgres_changes',
-                      { event: '*', schema: 'public', table: 'orders' }, fn).subscribe();
    -------------------------------------------------------------------------- */
-const PPStore = (() => {
+
+/* ===================== MODE LOKAL ===================== */
+function createLocalStore() {
   const ORDERS_KEY = 'pp_orders';
   const FILE_FALLBACK_PREFIX = 'pp_file_';
   const DB_NAME = 'patungan-print';
@@ -159,7 +160,6 @@ const PPStore = (() => {
   const listeners = new Set();
   const channel = 'BroadcastChannel' in window ? new BroadcastChannel(CHANNEL_NAME) : null;
 
-  // ---------- localStorage (metadata pesanan) ----------
   function readOrders() {
     try { return JSON.parse(localStorage.getItem(ORDERS_KEY)) || []; }
     catch { return []; }
@@ -168,7 +168,6 @@ const PPStore = (() => {
     localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
   }
 
-  // ---------- IndexedDB (file PDF) ----------
   let dbPromise = null;
   function openDB() {
     if (dbPromise) return dbPromise;
@@ -185,13 +184,11 @@ const PPStore = (() => {
   function idb(mode, action) {
     return openDB().then((db) => new Promise((resolve, reject) => {
       const tx = db.transaction(DB_STORE, mode);
-      const store = tx.objectStore(DB_STORE);
-      const req = action(store);
+      const req = action(tx.objectStore(DB_STORE));
       tx.oncomplete = () => resolve(req ? req.result : undefined);
       tx.onerror = () => reject(tx.error);
     }));
   }
-
   function blobToDataURL(blob) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
@@ -205,7 +202,6 @@ const PPStore = (() => {
     try {
       await idb('readwrite', (s) => s.put(file, code));
     } catch (err) {
-      // Fallback: simpan sebagai dataURL di localStorage (maks ± 3 MB)
       console.warn('[PPStore] IndexedDB gagal, pakai fallback localStorage', err);
       if (file.size > 3 * 1024 * 1024) throw new Error('File terlalu besar untuk mode penyimpanan cadangan (maks 3 MB). Jalankan lewat Live Server.');
       localStorage.setItem(FILE_FALLBACK_PREFIX + code, await blobToDataURL(file));
@@ -216,42 +212,27 @@ const PPStore = (() => {
     try {
       const blob = await idb('readonly', (s) => s.get(code));
       if (blob) return blob;
-    } catch (err) {
-      console.warn('[PPStore] gagal membaca IndexedDB', err);
-    }
+    } catch (err) { console.warn('[PPStore] gagal membaca IndexedDB', err); }
     const dataUrl = localStorage.getItem(FILE_FALLBACK_PREFIX + code);
     if (dataUrl) return (await fetch(dataUrl)).blob();
     return null;
   }
 
-  // ---------- Real-time ----------
   function notify(type, payload) {
     const msg = { type, payload, at: Date.now() };
     if (channel) channel.postMessage(msg);
     listeners.forEach((fn) => { try { fn(msg); } catch (e) { console.error(e); } });
   }
-
-  if (channel) {
-    channel.onmessage = (e) => listeners.forEach((fn) => fn(e.data));
-  }
-  // Fallback untuk browser tanpa BroadcastChannel
+  if (channel) channel.onmessage = (e) => listeners.forEach((fn) => fn(e.data));
   window.addEventListener('storage', (e) => {
-    if (channel) return; // sudah ditangani BroadcastChannel
-    if (e.key === ORDERS_KEY || e.key === null) {
-      listeners.forEach((fn) => fn({ type: 'sync', at: Date.now() }));
-    }
+    if (channel) return;
+    if (e.key === ORDERS_KEY || e.key === null) listeners.forEach((fn) => fn({ type: 'sync', at: Date.now() }));
   });
 
-  // ---------- Public API ----------
   return {
-    async getOrders() {
-      return readOrders().sort((a, b) => b.createdAt - a.createdAt);
-    },
-
-    async getOrder(code) {
-      return readOrders().find((o) => o.code === code) || null;
-    },
-
+    mode: 'local',
+    async getOrders() { return readOrders().sort((a, b) => b.createdAt - a.createdAt); },
+    async getOrder(code) { return readOrders().find((o) => o.code === code) || null; },
     async createOrder(order, file) {
       if (file) await saveFile(order.code, file);
       const orders = readOrders();
@@ -260,7 +241,6 @@ const PPStore = (() => {
       notify('order:created', { code: order.code });
       return order;
     },
-
     async updateOrder(code, patch) {
       const orders = readOrders();
       const idx = orders.findIndex((o) => o.code === code);
@@ -275,21 +255,125 @@ const PPStore = (() => {
       notify('order:updated', { code, status: updated.status });
       return updated;
     },
-
     getFile,
-
     async clearAll() {
-      const orders = readOrders();
-      orders.forEach((o) => localStorage.removeItem(FILE_FALLBACK_PREFIX + o.code));
+      readOrders().forEach((o) => localStorage.removeItem(FILE_FALLBACK_PREFIX + o.code));
       localStorage.removeItem(ORDERS_KEY);
       localStorage.removeItem('pp_active_order');
       try { await idb('readwrite', (s) => s.clear()); } catch { /* abaikan */ }
       notify('orders:cleared', {});
     },
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+}
+
+/* ===================== MODE SUPABASE ===================== */
+function createSupabaseStore(url, key) {
+  const sb = window.supabase.createClient(url, key);
+  const TABLE = 'orders';
+  const listeners = new Set();
+  let realtimeStarted = false;
+
+  // Tabel: code (PK), status, created_at, updated_at (epoch ms), data (jsonb berisi seluruh objek pesanan)
+  const toRow = (o) => ({ code: o.code, status: o.status, created_at: o.createdAt, updated_at: o.updatedAt, data: o });
+  const fromRow = (r) => ({ ...r.data, code: r.code, status: r.status, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at) });
+  const filePath = (code) => `${code}.pdf`;
+
+  function fail(error, context) {
+    console.error(`[PPStore/Supabase] ${context}`, error);
+    throw new Error(`${context}: ${error.message || error}`);
+  }
+
+  function notifyLocal(type, payload) {
+    const msg = { type, payload, at: Date.now() };
+    listeners.forEach((fn) => { try { fn(msg); } catch (e) { console.error(e); } });
+  }
+
+  function startRealtime() {
+    if (realtimeStarted) return;
+    realtimeStarted = true;
+    sb.channel('orders-changes')
+      .on('postgres_changes', { event: '*', schema: 'public', table: TABLE }, (payload) => {
+        const type = payload.eventType === 'DELETE' ? 'order:deleted' : 'order:remote';
+        listeners.forEach((fn) => { try { fn({ type, payload, at: Date.now() }); } catch (e) { console.error(e); } });
+      })
+      .subscribe((status) => console.info('[PPStore/Supabase] realtime:', status));
+  }
+
+  return {
+    mode: 'supabase',
+
+    async getOrders() {
+      const { data, error } = await sb.from(TABLE).select('*').order('created_at', { ascending: false }).limit(500);
+      if (error) fail(error, 'Gagal mengambil pesanan');
+      return data.map(fromRow);
+    },
+
+    async getOrder(code) {
+      const { data, error } = await sb.from(TABLE).select('*').eq('code', code).maybeSingle();
+      if (error) fail(error, 'Gagal mengambil pesanan');
+      return data ? fromRow(data) : null;
+    },
+
+    async createOrder(order, file) {
+      if (file) {
+        const { error: upErr } = await sb.storage.from(SUPABASE_BUCKET)
+          .upload(filePath(order.code), file, { contentType: 'application/pdf', cacheControl: '3600' });
+        if (upErr) fail(upErr, 'Gagal upload PDF');
+      }
+      const { error } = await sb.from(TABLE).insert(toRow(order));
+      if (error) fail(error, 'Gagal menyimpan pesanan');
+      notifyLocal('order:created', { code: order.code });
+      return order;
+    },
+
+    async updateOrder(code, patch) {
+      const current = await this.getOrder(code);
+      if (!current) throw new Error('Pesanan tidak ditemukan: ' + code);
+      const updated = { ...current, ...patch, updatedAt: Date.now() };
+      if (patch.status && patch.status !== current.status) {
+        updated.history = [...(current.history || []), { status: patch.status, at: Date.now() }];
+      }
+      const { error } = await sb.from(TABLE).update(toRow(updated)).eq('code', code);
+      if (error) fail(error, 'Gagal mengubah status');
+      notifyLocal('order:updated', { code, status: updated.status });
+      return updated;
+    },
+
+    async getFile(code) {
+      const { data, error } = await sb.storage.from(SUPABASE_BUCKET).download(filePath(code));
+      if (error) { console.warn('[PPStore/Supabase] download gagal', error); return null; }
+      return data;
+    },
+
+    async clearAll() {
+      const { data: rows } = await sb.from(TABLE).select('code');
+      const paths = (rows || []).map((r) => filePath(r.code));
+      if (paths.length) await sb.storage.from(SUPABASE_BUCKET).remove(paths);
+      const { error } = await sb.from(TABLE).delete().neq('code', '');
+      if (error) fail(error, 'Gagal menghapus data');
+      localStorage.removeItem('pp_active_order');
+      notifyLocal('orders:cleared', {});
+    },
 
     subscribe(fn) {
       listeners.add(fn);
+      startRealtime();
       return () => listeners.delete(fn);
     },
   };
+}
+
+/* ===================== PILIH MODE ===================== */
+const PPStore = (() => {
+  if (SUPABASE_URL && SUPABASE_KEY) {
+    if (window.supabase?.createClient) {
+      console.info('[PatunganPrint] Mode SUPABASE aktif (online, antar perangkat)');
+      return createSupabaseStore(SUPABASE_URL, SUPABASE_KEY);
+    }
+    console.error('[PatunganPrint] supabase-js gagal dimuat. Kembali ke mode lokal.');
+  } else {
+    console.info('[PatunganPrint] Mode LOKAL aktif (isi SUPABASE_URL & SUPABASE_KEY untuk mode online)');
+  }
+  return createLocalStore();
 })();

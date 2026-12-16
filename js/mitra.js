@@ -184,9 +184,15 @@
     booted = true;
 
     $('#mitraName').textContent = C.MITRA_NAME;
+    $('#modeLabel').textContent = S.mode === 'supabase' ? 'online (Supabase)' : 'mode lokal (1 browser)';
     $('#todayLabel').textContent = new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
-    orders = await S.getOrders();
+    try {
+      orders = await S.getOrders();
+    } catch (err) {
+      toast(err.message + ' — cek pengaturan Supabase', 'error');
+      orders = [];
+    }
     orders.forEach((o) => seen.add(o.code)); // pesanan lama tidak dibunyikan
     render();
 
@@ -195,7 +201,8 @@
   }
 
   async function onStoreChange(msg) {
-    orders = await S.getOrders();
+    try { orders = await S.getOrders(); }
+    catch (err) { return toast(err.message, 'error'); }
     const fresh = orders.filter((o) => !seen.has(o.code));
     fresh.forEach((o) => seen.add(o.code));
     if (msg?.type === 'orders:cleared') seen.clear();

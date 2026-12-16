@@ -55,7 +55,7 @@
         <div class="min-w-0 flex-1">
           <p class="font-extrabold leading-tight truncate" id="mitraName">Mitra</p>
           <p class="text-[11px] text-slate-500 flex items-center gap-1.5">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 live-dot"></span> Live · menerima pesanan
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 live-dot"></span> Live · <span id="modeLabel">menerima pesanan</span>
           </p>
         </div>
         <button id="soundToggle" class="btn-ghost !px-3 !py-2 text-sm" title="Notifikasi suara">🔔</button>
@@ -129,6 +129,8 @@
   <!-- Toast -->
   <div id="toastWrap" class="fixed top-4 right-4 left-4 sm:left-auto z-[60] sm:w-96 space-y-2 pointer-events-none"></div>
 
+  <!-- Supabase (dipakai jika SUPABASE_URL & SUPABASE_KEY di js/config.js diisi) -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="js/config.js"></script>
   <script src="js/mitra.js"></script>
 </body>

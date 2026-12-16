@@ -399,7 +399,9 @@
   }
 
   async function showTracker(code) {
-    const order = await S.getOrder(code);
+    let order = null;
+    try { order = await S.getOrder(code); }
+    catch (err) { toast(err.message, 'error'); return false; }
     if (!order) {
       toast('Kode pesanan tidak ditemukan', 'error');
       return false;
@@ -508,9 +510,11 @@
   }
 
   async function onStoreChange() {
-    refreshActiveBanner();
+    refreshActiveBanner().catch(console.error);
     if (!state.trackingCode) return;
-    const order = await S.getOrder(state.trackingCode);
+    let order;
+    try { order = await S.getOrder(state.trackingCode); }
+    catch (err) { return console.error(err); }
     if (!order) {
       toast('Data pesanan dihapus oleh mitra (reset demo)', 'error');
       localStorage.removeItem(ACTIVE_KEY);
