@@ -1,0 +1,253 @@
+/* ==========================================================================
+   PatunganPrint — style.css
+   Styling tambahan di atas Tailwind CDN: animasi, scrollbar, komponen pilihan,
+   dan penyesuaian mobile-first.
+   ========================================================================== */
+
+:root {
+  --pp-primary: #6d28d9;
+  --pp-primary-dark: #5b21b6;
+  --pp-primary-soft: #ede9fe;
+  --pp-ring: rgba(124, 58, 237, 0.25);
+}
+
+* { -webkit-tap-highlight-color: transparent; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+/* ---------- Scrollbar rapi ---------- */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #c4b5fd; border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: #a78bfa; background-clip: padding-box; }
+* { scrollbar-width: thin; scrollbar-color: #c4b5fd transparent; }
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { scrollbar-width: none; }
+
+/* ---------- Kartu ---------- */
+.pp-card {
+  background: #fff;
+  border: 1px solid #ede9fe;
+  border-radius: 1.25rem;
+  padding: 1rem;
+  box-shadow: 0 1px 2px rgba(76, 29, 149, 0.04), 0 4px 16px -8px rgba(76, 29, 149, 0.12);
+}
+
+.pp-section-title {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  font-weight: 700;
+  font-size: .95rem;
+  color: #1e1b4b;
+  margin-bottom: .75rem;
+}
+.pp-section-title .num {
+  width: 1.5rem; height: 1.5rem;
+  display: grid; place-items: center;
+  border-radius: 999px;
+  background: var(--pp-primary-soft);
+  color: var(--pp-primary);
+  font-size: .75rem; font-weight: 800;
+}
+
+/* ---------- Pilihan (pill / radio card) ---------- */
+.opt-pill {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 1.5px solid #e9e5f5;
+  background: #fff;
+  border-radius: .9rem;
+  padding: .6rem .5rem;
+  text-align: center;
+  cursor: pointer;
+  transition: all .18s ease;
+  user-select: none;
+}
+.opt-pill:hover { border-color: #c4b5fd; }
+.opt-pill .opt-label { display: block; font-weight: 700; font-size: .85rem; color: #312e81; }
+.opt-pill .opt-desc  { display: block; font-size: .7rem; color: #64748b; margin-top: 2px; }
+.opt-pill.is-active {
+  border-color: var(--pp-primary);
+  background: linear-gradient(180deg, #f5f3ff, #ede9fe);
+  box-shadow: 0 0 0 3px var(--pp-ring);
+}
+.opt-pill.is-active .opt-label { color: var(--pp-primary-dark); }
+.opt-pill.is-disabled { opacity: .45; pointer-events: none; }
+
+/* ---------- Input ---------- */
+.pp-input {
+  width: 100%;
+  border: 1.5px solid #e9e5f5;
+  border-radius: .85rem;
+  padding: .7rem .9rem;
+  font-size: .9rem;
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+  background: #fff;
+}
+.pp-input:focus { border-color: var(--pp-primary); box-shadow: 0 0 0 3px var(--pp-ring); }
+
+/* ---------- Tombol ---------- */
+.btn-primary {
+  background: linear-gradient(135deg, #7c3aed, #6d28d9);
+  color: #fff;
+  font-weight: 700;
+  border-radius: 1rem;
+  padding: .85rem 1.25rem;
+  transition: transform .1s, box-shadow .2s, opacity .2s;
+  box-shadow: 0 8px 20px -8px rgba(109, 40, 217, .65);
+}
+.btn-primary:hover { box-shadow: 0 10px 24px -8px rgba(109, 40, 217, .8); }
+.btn-primary:active { transform: scale(.98); }
+.btn-primary:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+
+.btn-ghost {
+  border: 1.5px solid #ddd6fe;
+  color: var(--pp-primary-dark);
+  font-weight: 600;
+  border-radius: .9rem;
+  padding: .6rem 1rem;
+  background: #fff;
+  transition: background .15s;
+}
+.btn-ghost:hover { background: #f5f3ff; }
+
+.qty-btn {
+  width: 2rem; height: 2rem;
+  border-radius: .65rem;
+  display: grid; place-items: center;
+  font-weight: 800; font-size: 1.1rem;
+  transition: all .15s;
+}
+.qty-btn.minus { background: #f1f5f9; color: #475569; }
+.qty-btn.plus  { background: var(--pp-primary); color: #fff; }
+.qty-btn:active { transform: scale(.9); }
+.qty-btn:disabled { opacity: .35; }
+
+/* ---------- Dropzone ---------- */
+.dropzone {
+  border: 2px dashed #c4b5fd;
+  border-radius: 1.1rem;
+  background: #faf8ff;
+  transition: all .2s;
+}
+.dropzone.is-drag { border-color: var(--pp-primary); background: #f3efff; transform: scale(1.01); }
+
+/* ---------- Status timeline (mahasiswa) ---------- */
+.timeline-step { position: relative; padding-left: 2.75rem; padding-bottom: 1.4rem; }
+.timeline-step:last-child { padding-bottom: 0; }
+.timeline-step::before {
+  content: ''; position: absolute; left: .95rem; top: 2rem; bottom: 0;
+  width: 2px; background: #e9e5f5;
+}
+.timeline-step:last-child::before { display: none; }
+.timeline-step.is-done::before { background: var(--pp-primary); }
+.timeline-dot {
+  position: absolute; left: 0; top: 0;
+  width: 2rem; height: 2rem; border-radius: 999px;
+  display: grid; place-items: center;
+  background: #f1f5f9; color: #94a3b8; font-size: .9rem;
+  border: 2px solid #e2e8f0;
+  transition: all .3s;
+}
+.timeline-step.is-done .timeline-dot { background: var(--pp-primary); color: #fff; border-color: var(--pp-primary); }
+.timeline-step.is-current .timeline-dot {
+  background: #fff; color: var(--pp-primary); border-color: var(--pp-primary);
+  animation: pulse-ring 1.6s infinite;
+}
+
+/* ---------- Animasi ---------- */
+@keyframes pulse-ring {
+  0%   { box-shadow: 0 0 0 0 rgba(124, 58, 237, .45); }
+  70%  { box-shadow: 0 0 0 10px rgba(124, 58, 237, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(124, 58, 237, 0); }
+}
+@keyframes fade-up { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@keyframes slide-up { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes pop-in { 0% { transform: scale(.85); opacity: 0; } 60% { transform: scale(1.03); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes shake { 0%,100% { transform: translateX(0); } 20%,60% { transform: translateX(-8px); } 40%,80% { transform: translateX(8px); } }
+@keyframes new-glow {
+  0%   { box-shadow: 0 0 0 0 rgba(124, 58, 237, .6); background: #f5f3ff; }
+  100% { box-shadow: 0 0 0 14px rgba(124, 58, 237, 0); background: #fff; }
+}
+@keyframes blink { 50% { opacity: .3; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.anim-fade-up { animation: fade-up .35s ease both; }
+.anim-pop     { animation: pop-in .35s ease both; }
+.anim-shake   { animation: shake .4s ease; }
+.card-new     { animation: new-glow 1.2s ease-out 3; }
+.live-dot     { animation: blink 1.4s infinite; }
+
+.spinner {
+  width: 1.1rem; height: 1.1rem;
+  border: 2.5px solid rgba(255,255,255,.4);
+  border-top-color: #fff;
+  border-radius: 999px;
+  display: inline-block;
+  animation: spin .7s linear infinite;
+  vertical-align: -3px;
+}
+.spinner.dark { border-color: #ddd6fe; border-top-color: var(--pp-primary); }
+
+/* ---------- Modal ---------- */
+.modal-backdrop { background: rgba(30, 27, 75, .55); backdrop-filter: blur(3px); }
+.modal-sheet { animation: slide-up .3s cubic-bezier(.2,.8,.2,1) both; }
+@media (min-width: 640px) {
+  .modal-sheet { animation: pop-in .3s ease both; }
+}
+
+/* ---------- Toast ---------- */
+.toast {
+  animation: fade-up .25s ease both;
+  box-shadow: 0 10px 30px -10px rgba(30, 27, 75, .45);
+}
+
+/* ---------- QR ---------- */
+#qrBox img, #qrBox canvas { width: 100% !important; height: auto !important; image-rendering: pixelated; }
+
+/* ---------- PIN keypad (mitra) ---------- */
+.pin-dot {
+  width: .95rem; height: .95rem; border-radius: 999px;
+  border: 2px solid rgba(255,255,255,.7);
+  transition: all .15s;
+}
+.pin-dot.is-filled { background: #fff; border-color: #fff; transform: scale(1.1); }
+.key-btn {
+  height: 3.6rem; border-radius: 1.1rem;
+  background: rgba(255,255,255,.12);
+  color: #fff; font-size: 1.4rem; font-weight: 700;
+  transition: background .15s, transform .1s;
+}
+.key-btn:hover { background: rgba(255,255,255,.2); }
+.key-btn:active { transform: scale(.94); background: rgba(255,255,255,.3); }
+
+/* ---------- Bottom bar safe area (iPhone) ---------- */
+.safe-bottom { padding-bottom: max(.9rem, env(safe-area-inset-bottom)); }
+
+/* ---------- Filter tabs (mitra) ---------- */
+.tab-btn {
+  white-space: nowrap;
+  padding: .45rem .9rem;
+  border-radius: 999px;
+  font-size: .8rem; font-weight: 600;
+  color: #475569; background: #fff;
+  border: 1.5px solid #ede9fe;
+  transition: all .15s;
+}
+.tab-btn.is-active { background: var(--pp-primary); color: #fff; border-color: var(--pp-primary); }
+.tab-btn .count {
+  display: inline-block; min-width: 1.2rem; padding: 0 .3rem; margin-left: .25rem;
+  border-radius: 999px; font-size: .7rem; background: #f1f5f9; color: #475569;
+}
+.tab-btn.is-active .count { background: rgba(255,255,255,.25); color: #fff; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
