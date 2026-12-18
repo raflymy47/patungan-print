@@ -21,9 +21,39 @@ const SUPABASE_BUCKET = 'pdf';
 
 const PP_CONFIG = {
   APP_NAME: 'PatunganPrint',
-  MITRA_NAME: 'Fotokopi Berkah Kampus',
-  MITRA_PIN: '1234',          // PIN default dashboard mitra
-  SERVICE_FEE: 1000,          // Biaya layanan platform per pesanan
+  SERVICE_FEE: 1000,          // Biaya layanan platform, dibayar mahasiswa per pesanan
+  COMMISSION_RATE: 0.10,      // Komisi platform dari pendapatan penyedia (10%)
+
+  /* ---------- Area pemesan (untuk mencari Teman Print terdekat) ---------- */
+  ZONES: {
+    gerbang:  { label: 'Sekitar Gerbang Utama' },
+    belakang: { label: 'Belakang Kampus' },
+    asrama:   { label: 'Area Asrama' },
+  },
+
+  /* ---------- Penyedia jasa print ----------
+     type 'teman' = Teman Print (individu dengan printer rumahan)
+     type 'pro'   = Mitra Pro (tukang print / fotokopi)
+     pin          = PIN login dashboard penyedia (demo)
+     Data penyedia di bawah ini contoh untuk demo. */
+  PROVIDERS: [
+    { id: 'pro-berkah', type: 'pro',   name: 'Fotokopi Berkah Kampus', zone: 'gerbang',  pickup: 'Depan Gedung Kuliah Bersama', pin: '1234', color: true },
+    { id: 'tp-andi',    type: 'teman', name: 'Andi (Kos Melati)',      zone: 'gerbang',  pickup: 'Teras Kos Melati',            pin: '1111', color: true },
+    { id: 'tp-sari',    type: 'teman', name: 'Bu Sari',                zone: 'belakang', pickup: 'Warung Bu Sari',              pin: '2222', color: false },
+    { id: 'tp-dimas',   type: 'teman', name: 'Dimas (Asrama Putra)',   zone: 'asrama',   pickup: 'Lobi Asrama Putra',           pin: '3333', color: true },
+  ],
+
+  PROVIDER_TYPES: {
+    teman: { label: 'Teman Print', icon: '🏠' },
+    pro:   { label: 'Mitra Pro',   icon: '🏪' },
+  },
+
+  /* ---------- Aturan routing ----------
+     Pesanan dikirim ke Mitra Pro jika salah satu terpenuhi; selain itu ke Teman Print. */
+  ROUTING: {
+    MAX_TEMAN_SHEETS: 50,     // > 50 lembar (halaman × rangkap) -> Mitra Pro
+    PRO_PAPER: ['F4'],        // ukuran kertas yang hanya dilayani Mitra Pro
+  },
   MAX_FILE_MB: 25,            // Batas ukuran PDF
   PAYMENT_TIMEOUT_SEC: 600,   // Batas waktu bayar QRIS (10 menit)
 
@@ -104,11 +134,12 @@ const PPUtils = {
     return d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
   },
 
-  // Kode order: PP-DDMM-XXXX (tanpa huruf yang mirip: 0/O, 1/I)
+  // Kode order: PP-DDMM-XXXXXX (6 karakter acak, tanpa huruf mirip 0/O, 1/I)
+  // Kode ini juga jadi "kunci" mahasiswa untuk melacak pesanannya, jadi dibuat sulit ditebak.
   generateOrderCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let rand = '';
-    for (let i = 0; i < 4; i++) rand += chars[Math.floor(Math.random() * chars.length)];
+    for (let i = 0; i < 6; i++) rand += chars[Math.floor(Math.random() * chars.length)];
     const d = new Date();
     const dd = String(d.getDate()).padStart(2, '0');
     const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -129,9 +160,51 @@ const PPUtils = {
 
     const hasItems = hasDoc || atkTotal > 0;
     const service = hasItems ? C.SERVICE_FEE : 0;
-    const mitraTotal = print + bindingCost + atkTotal; // pendapatan mitra (tanpa biaya platform)
+    const mitraTotal = print + bindingCost + atkTotal;           // nilai pekerjaan penyedia
+    const commission = Math.round(mitraTotal * C.COMMISSION_RATE); // komisi platform
+    const providerEarning = mitraTotal - commission;             // diterima penyedia
 
-    return { print, binding: bindingCost, atk: atkTotal, atkItems, service, mitraTotal, total: mitraTotal + service };
+    return {
+      print, binding: bindingCost, atk: atkTotal, atkItems, service,
+      mitraTotal, commission, providerEarning, total: mitraTotal + service,
+    };
+  },
+
+  getProvider(id) {
+    return PP_CONFIG.PROVIDERS.find((p) => p.id === id) || null;
+  },
+
+  /* Routing otomatis: tentukan penyedia untuk sebuah pesanan.
+     statuses = { providerId: { online: true/false } } (tanpa data = dianggap online) */
+  routeOrder({ pages = 0, copies = 1, printType = 'bw', paperSize = 'A4', binding = 'none', atkCount = 0, zone = 'gerbang' }, statuses = {}) {
+    const C = PP_CONFIG;
+    const isOnline = (p) => statuses[p.id]?.online !== false;
+    const pro = C.PROVIDERS.filter((p) => p.type === 'pro');
+    const pickPro = (reason) => {
+      const target = pro.find(isOnline) || pro[0];
+      return { provider: target, reason, fallback: false };
+    };
+
+    if (!pages && atkCount) return pickPro('Hanya titip ATK → dikerjakan Mitra Pro');
+    if (!pages) return { provider: null, reason: 'Upload PDF atau pilih ATK dulu', fallback: false };
+
+    const sheets = pages * copies;
+    const reasons = [];
+    if (binding !== 'none') reasons.push('perlu jilid');
+    if (C.ROUTING.PRO_PAPER.includes(paperSize)) reasons.push(`kertas ${paperSize}`);
+    if (sheets > C.ROUTING.MAX_TEMAN_SHEETS) reasons.push(`${sheets} lembar (> ${C.ROUTING.MAX_TEMAN_SHEETS})`);
+    if (atkCount) reasons.push('ada titip ATK');
+    if (reasons.length) return pickPro(`Pesanan kompleks (${reasons.join(', ')}) → Mitra Pro`);
+
+    // Print biasa -> Teman Print online, utamakan yang satu area
+    const candidates = C.PROVIDERS.filter((p) => p.type === 'teman' && isOnline(p) && (printType !== 'color' || p.color));
+    const sameZone = candidates.find((p) => p.zone === zone);
+    if (sameZone) return { provider: sameZone, reason: 'Print biasa → Teman Print terdekat yang online', fallback: false };
+    if (candidates[0]) return { provider: candidates[0], reason: 'Print biasa → Teman Print online di area lain', fallback: false };
+
+    const res = pickPro('Tidak ada Teman Print online → dialihkan ke Mitra Pro');
+    res.fallback = true;
+    return res;
   },
 };
 
@@ -145,6 +218,8 @@ const PPUtils = {
      PPStore.createOrder(order, file)    -> simpan pesanan + file PDF
      PPStore.updateOrder(code, patch)    -> ubah status / data pesanan
      PPStore.getFile(code)               -> Blob PDF / null
+     PPStore.getProviderStatuses()       -> { providerId: { online } }
+     PPStore.setProviderStatus(id, on)   -> ubah status online/offline penyedia
      PPStore.clearAll()                  -> hapus semua data demo
      PPStore.subscribe(fn)               -> dengarkan perubahan (real-time)
    -------------------------------------------------------------------------- */
@@ -152,6 +227,7 @@ const PPUtils = {
 /* ===================== MODE LOKAL ===================== */
 function createLocalStore() {
   const ORDERS_KEY = 'pp_orders';
+  const STATUS_KEY = 'pp_provider_status';
   const FILE_FALLBACK_PREFIX = 'pp_file_';
   const DB_NAME = 'patungan-print';
   const DB_STORE = 'files';
@@ -223,14 +299,18 @@ function createLocalStore() {
     if (channel) channel.postMessage(msg);
     listeners.forEach((fn) => { try { fn(msg); } catch (e) { console.error(e); } });
   }
-  if (channel) channel.onmessage = (e) => listeners.forEach((fn) => fn(e.data));
+  // Pesan BroadcastChannel bisa tiba sebelum localStorage tab lain ikut ter-update,
+  // jadi diberi jeda singkat. Event "storage" (yang pasti datang setelah data
+  // tersimpan) juga didengarkan sebagai cadangan.
+  if (channel) channel.onmessage = (e) => setTimeout(() => listeners.forEach((fn) => fn(e.data)), 200);
   window.addEventListener('storage', (e) => {
-    if (channel) return;
     if (e.key === ORDERS_KEY || e.key === null) listeners.forEach((fn) => fn({ type: 'sync', at: Date.now() }));
+    if (e.key === STATUS_KEY) listeners.forEach((fn) => fn({ type: 'provider:status', at: Date.now() }));
   });
 
   return {
     mode: 'local',
+    auth: null, // login penyedia memakai PIN (lihat PP_CONFIG.PROVIDERS)
     async getOrders() { return readOrders().sort((a, b) => b.createdAt - a.createdAt); },
     async getOrder(code) { return readOrders().find((o) => o.code === code) || null; },
     async createOrder(order, file) {
@@ -256,6 +336,16 @@ function createLocalStore() {
       return updated;
     },
     getFile,
+    async getProviderStatuses() {
+      try { return JSON.parse(localStorage.getItem(STATUS_KEY)) || {}; }
+      catch { return {}; }
+    },
+    async setProviderStatus(id, online) {
+      const all = await this.getProviderStatuses();
+      all[id] = { online, updatedAt: Date.now() };
+      localStorage.setItem(STATUS_KEY, JSON.stringify(all));
+      notify('provider:status', { id, online });
+    },
     async clearAll() {
       readOrders().forEach((o) => localStorage.removeItem(FILE_FALLBACK_PREFIX + o.code));
       localStorage.removeItem(ORDERS_KEY);
@@ -271,6 +361,7 @@ function createLocalStore() {
 function createSupabaseStore(url, key) {
   const sb = window.supabase.createClient(url, key);
   const TABLE = 'orders';
+  const STATUS_TABLE = 'provider_status';
   const listeners = new Set();
   let realtimeStarted = false;
 
@@ -292,16 +383,20 @@ function createSupabaseStore(url, key) {
   function startRealtime() {
     if (realtimeStarted) return;
     realtimeStarted = true;
+    const emit = (type, payload) => listeners.forEach((fn) => { try { fn({ type, payload, at: Date.now() }); } catch (e) { console.error(e); } });
     sb.channel('orders-changes')
       .on('postgres_changes', { event: '*', schema: 'public', table: TABLE }, (payload) => {
-        const type = payload.eventType === 'DELETE' ? 'order:deleted' : 'order:remote';
-        listeners.forEach((fn) => { try { fn({ type, payload, at: Date.now() }); } catch (e) { console.error(e); } });
+        emit(payload.eventType === 'DELETE' ? 'order:deleted' : 'order:remote', payload);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: STATUS_TABLE }, (payload) => {
+        emit('provider:status', payload);
       })
       .subscribe((status) => console.info('[PPStore/Supabase] realtime:', status));
   }
 
   return {
     mode: 'supabase',
+    auth: null, // login penyedia memakai PIN (lihat PP_CONFIG.PROVIDERS)
 
     async getOrders() {
       const { data, error } = await sb.from(TABLE).select('*').order('created_at', { ascending: false }).limit(500);
@@ -338,6 +433,22 @@ function createSupabaseStore(url, key) {
       if (error) fail(error, 'Gagal mengubah status');
       notifyLocal('order:updated', { code, status: updated.status });
       return updated;
+    },
+
+    async getProviderStatuses() {
+      const { data, error } = await sb.from(STATUS_TABLE).select('*');
+      if (error) {
+        console.warn('[PPStore/Supabase] tabel provider_status belum ada? Jalankan supabase-providers.sql', error);
+        return {};
+      }
+      return Object.fromEntries(data.map((r) => [r.provider_id, { online: r.online, updatedAt: Number(r.updated_at) }]));
+    },
+
+    async setProviderStatus(id, online) {
+      const { error } = await sb.from(STATUS_TABLE)
+        .upsert({ provider_id: id, online, updated_at: Date.now() }, { onConflict: 'provider_id' });
+      if (error) fail(error, 'Gagal mengubah status online (sudah menjalankan supabase-providers.sql?)');
+      notifyLocal('provider:status', { id, online });
     },
 
     async getFile(code) {

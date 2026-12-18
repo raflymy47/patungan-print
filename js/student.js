@@ -29,11 +29,26 @@
     paperSize: 'A4',
     binding: 'none',
     atk: {},              // { pulpen: 2, ... }
+    zone: localStorage.getItem('pp_zone') || 'gerbang',
+    statuses: {},         // status online penyedia
     pendingCode: null,    // kode order saat modal QRIS terbuka
     trackingCode: null,   // kode order yang sedang dilacak
     lastStatus: null,
   };
   let countdownTimer = null;
+  let pollTimer = null;
+
+  // Mode Supabase: mahasiswa tidak login, jadi status dicek berkala (setiap 4 detik)
+  // lewat fungsi aman get_order_public. Mode lokal tetap real-time via BroadcastChannel.
+  function startPolling() {
+    stopPolling();
+    if (S.mode !== 'supabase') return;
+    pollTimer = setInterval(() => { if (!document.hidden) onStoreChange(); }, 4000);
+  }
+  function stopPolling() {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
 
   /* ---------------- Toast ---------------- */
   function toast(msg, type = 'info') {
@@ -115,6 +130,41 @@
     });
   }
 
+  function getRoute() {
+    const atkCount = Object.values(state.atk).reduce((a, b) => a + b, 0);
+    return U.routeOrder({
+      pages: state.pages, copies: state.copies, printType: state.printType,
+      paperSize: state.paperSize, binding: state.binding, atkCount, zone: state.zone,
+    }, state.statuses);
+  }
+
+  function renderRoute() {
+    const r = getRoute();
+    const box = $('#routePreview');
+    if (!r.provider) {
+      box.innerHTML = `<p>${U.escapeHtml(r.reason)}</p>`;
+      return;
+    }
+    const t = C.PROVIDER_TYPES[r.provider.type];
+    const zoneLabel = C.ZONES[r.provider.zone]?.label || '';
+    box.innerHTML = `
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl ${r.provider.type === 'pro' ? 'bg-amber-100' : 'bg-emerald-100'} grid place-items-center text-xl shrink-0">${t.icon}</div>
+        <div class="min-w-0">
+          <p class="text-[11px] font-bold uppercase tracking-wide ${r.provider.type === 'pro' ? 'text-amber-700' : 'text-emerald-700'}">${t.label}</p>
+          <p class="font-bold text-slate-800 truncate">${U.escapeHtml(r.provider.name)}</p>
+          <p class="text-xs text-slate-500">📍 Ambil di ${U.escapeHtml(r.provider.pickup)} · ${U.escapeHtml(zoneLabel)}</p>
+        </div>
+      </div>
+      <p class="mt-3 text-xs font-semibold rounded-lg px-2.5 py-2 ${r.fallback ? 'bg-amber-50 text-amber-800' : 'bg-violet-50 text-violet-800'}">🔀 ${U.escapeHtml(r.reason)}</p>`;
+  }
+
+  async function refreshStatuses() {
+    try { state.statuses = await S.getProviderStatuses(); }
+    catch (e) { console.warn(e); }
+    renderRoute();
+  }
+
   function update() {
     const p = getPricing();
 
@@ -158,6 +208,7 @@
     $('#payBtn').disabled = p.total === 0;
 
     syncOptionGroups();
+    renderRoute();
   }
 
   /* ---------------- Upload & baca PDF ---------------- */
@@ -281,6 +332,8 @@
       return toast('Isi nama pemesan dulu ya', 'error');
     }
 
+    if (!getRoute().provider) return toast('Belum ada penyedia yang bisa mengerjakan pesanan ini', 'error');
+
     state.pendingCode = U.generateOrderCode();
     $('#payCode').textContent = state.pendingCode;
     $('#payTotal').textContent = U.rupiah(p.total);
@@ -333,6 +386,13 @@
 
     const code = state.pendingCode;
     const p = getPricing();
+    await refreshStatuses();
+    const route = getRoute();
+    if (!route.provider) {
+      btn.disabled = false;
+      btn.innerHTML = '✓ Saya Sudah Bayar (Simulasi)';
+      return toast('Belum ada penyedia yang bisa mengerjakan pesanan ini', 'error');
+    }
     const now = Date.now();
     const order = {
       code,
@@ -348,7 +408,16 @@
       paperSize: state.paperSize,
       binding: state.binding,
       atkItems: p.atkItems,
-      pricing: { print: p.print, binding: p.binding, atk: p.atk, service: p.service, mitraTotal: p.mitraTotal, total: p.total },
+      zone: state.zone,
+      providerId: route.provider.id,
+      providerType: route.provider.type,
+      providerName: route.provider.name,
+      pickup: route.provider.pickup,
+      routeReason: route.reason,
+      pricing: {
+        print: p.print, binding: p.binding, atk: p.atk, service: p.service,
+        mitraTotal: p.mitraTotal, commission: p.commission, providerEarning: p.providerEarning, total: p.total,
+      },
       payment: { method: 'QRIS', paidAt: now, simulated: true },
       status: 'paid',
       createdAt: now,
@@ -412,12 +481,14 @@
     $('#bottomBar').classList.add('hidden');
     $('#viewTrack').classList.remove('hidden');
     renderTracker(order);
+    startPolling();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return true;
   }
 
   function showOrderForm() {
     state.trackingCode = null;
+    stopPolling();
     $('#viewTrack').classList.add('hidden');
     $('#viewOrder').classList.remove('hidden');
     $('#bottomBar').classList.remove('hidden');
@@ -478,6 +549,14 @@
     if (order.note) rows.push(['Catatan', U.escapeHtml(order.note)]);
     rows.push(['Dibayar', `${U.formatDateTime(order.payment.paidAt)} · QRIS`]);
 
+    const prov = U.getProvider(order.providerId) || C.PROVIDERS.find((x) => x.type === 'pro');
+    const type = C.PROVIDER_TYPES[order.providerType || prov.type];
+    $('#trackProvider').innerHTML = `
+      <p class="font-bold text-slate-700">${type.icon} Dikerjakan oleh ${type.label}</p>
+      <p class="text-slate-800 font-semibold mt-1">${U.escapeHtml(order.providerName || prov.name)}</p>
+      <p class="text-slate-600">📍 Ambil di ${U.escapeHtml(order.pickup || prov.pickup)}</p>
+      ${order.routeReason ? `<p class="text-xs text-violet-700 mt-2">🔀 ${U.escapeHtml(order.routeReason)}</p>` : ''}`;
+
     $('#trackDetail').innerHTML = rows.map(([k, v]) => `
       <div class="flex justify-between gap-4">
         <span class="text-slate-500 shrink-0">${k}</span>
@@ -509,7 +588,8 @@
     } catch { /* browser memblokir audio tanpa interaksi */ }
   }
 
-  async function onStoreChange() {
+  async function onStoreChange(msg) {
+    if (msg?.type === 'provider:status') { refreshStatuses(); return; }
     refreshActiveBanner().catch(console.error);
     if (!state.trackingCode) return;
     let order;
@@ -531,7 +611,7 @@
       if (msg) toast(msg, 'violet');
       playStatusChime();
       if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
-      if (order.status === 'done') localStorage.removeItem(ACTIVE_KEY);
+      if (order.status === 'done') { localStorage.removeItem(ACTIVE_KEY); stopPolling(); }
     }
     renderTracker(order);
   }
@@ -595,17 +675,28 @@
     });
 
     S.subscribe(onStoreChange);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.trackingCode) onStoreChange(); // langsung cek saat tab dibuka lagi
+    });
   }
 
   /* ---------------- Init ---------------- */
   async function init() {
-    $('#mitraNameText').textContent = C.MITRA_NAME;
+    // Pilihan area
+    $('#custZone').innerHTML = Object.entries(C.ZONES)
+      .map(([k, z]) => `<option value="${k}" ${k === state.zone ? 'selected' : ''}>${z.label}</option>`).join('');
+    $('#custZone').addEventListener('change', (e) => {
+      state.zone = e.target.value;
+      localStorage.setItem('pp_zone', state.zone);
+      renderRoute();
+    });
     renderOptionGroup('#printTypeGroup', C.PRINT_TYPES, 'printType');
     renderOptionGroup('#paperGroup', C.PAPER_SIZES, 'paperSize');
     renderOptionGroup('#bindingGroup', C.BINDING, 'binding');
     renderAtk();
     bindEvents();
     update();
+    refreshStatuses();
 
     // Pulihkan pesanan aktif (mis. setelah refresh)
     const active = localStorage.getItem(ACTIVE_KEY);

@@ -4,7 +4,7 @@
 --
 -- Catatan keamanan: aturan (policy) di bawah sengaja dibuat TERBUKA agar
 -- MVP jalan tanpa login. Siapa pun yang tahu URL + publishable key bisa
--- membaca/mengubah pesanan. Ini akan diperketat di langkah 4 (login mitra).
+-- membaca/mengubah pesanan (cukup untuk MVP / demo tugas).
 -- ==========================================================================
 
 -- 1) TABEL PESANAN ---------------------------------------------------------
@@ -18,6 +18,10 @@ create table if not exists public.orders (
 );
 
 create index if not exists orders_created_at_idx on public.orders (created_at desc);
+
+-- Izinkan Data API (publishable/anon key) mengakses tabel ini.
+-- Wajib jika opsi "Grant API access to new tables automatically" tidak dicentang.
+grant select, insert, update, delete on table public.orders to anon, authenticated;
 
 -- 2) ROW LEVEL SECURITY (wajib aktif) -----------------------------------
 alter table public.orders enable row level security;

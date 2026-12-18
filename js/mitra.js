@@ -1,6 +1,7 @@
 /* ==========================================================================
    PatunganPrint — mitra.js
-   Dashboard mitra fotokopi: kunci PIN, daftar pesanan real-time
+   Dashboard penyedia (Teman Print & Mitra Pro): login PIN per penyedia,
+   status online/offline, daftar pesanan real-time
    (BroadcastChannel / storage event), buka PDF asli, ubah status,
    dan notifikasi suara Web Audio API.
    ========================================================================== */
@@ -46,6 +47,8 @@
   let audioCtx = null;
   let titleTimer = null;
   let booted = false;
+  let me = null;          // penyedia yang sedang login
+  let myOnline = true;
 
   /* ---------------- Toast ---------------- */
   function toast(msg, type = 'info') {
@@ -64,7 +67,15 @@
     }, 3500);
   }
 
-  /* ================= PIN LOCK ================= */
+  function shakeCard() {
+    const card = $('#pinCard');
+    card.classList.remove('anim-shake');
+    void card.offsetWidth;
+    card.classList.add('anim-shake');
+    if (navigator.vibrate) navigator.vibrate(150);
+  }
+
+  /* ================= LOGIN PIN (per penyedia) ================= */
   function renderPinDots() {
     document.querySelectorAll('#pinDots .pin-dot').forEach((d, i) => d.classList.toggle('is-filled', i < pin.length));
   }
@@ -79,34 +90,69 @@
   }
 
   function checkPin() {
-    if (pin === C.MITRA_PIN) {
-      sessionStorage.setItem(AUTH_KEY, '1');
+    const provider = C.PROVIDERS.find((p) => p.pin === pin);
+    if (provider) {
+      sessionStorage.setItem(AUTH_KEY, provider.id);
       initAudio(); // interaksi pengguna -> AudioContext boleh aktif
-      unlock();
+      unlock(provider);
     } else {
       $('#pinError').textContent = 'PIN salah, coba lagi';
-      const card = $('#pinCard');
-      card.classList.remove('anim-shake');
-      void card.offsetWidth;
-      card.classList.add('anim-shake');
-      if (navigator.vibrate) navigator.vibrate(150);
+      shakeCard();
       pin = '';
       renderPinDots();
     }
   }
 
-  function unlock() {
+  function unlock(provider) {
+    me = provider;
+    const t = C.PROVIDER_TYPES[me.type];
     $('#lockScreen').classList.add('hidden');
     $('#dashboard').classList.remove('hidden');
+    $('#mitraName').textContent = me.name;
+    $('#providerBadge').textContent = `${t.icon} ${t.label}`;
+    $('#providerBadge').className = `text-[11px] font-bold px-2 py-0.5 rounded-full ${me.type === 'pro' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`;
+    $('#modeLabel').textContent = `Ambil di ${me.pickup} · ${S.mode === 'supabase' ? 'online' : 'mode lokal'}`;
+    $('#earningLabel').textContent = `Pendapatanmu (setelah komisi ${Math.round(C.COMMISSION_RATE * 100)}%)`;
+    loadMyStatus();
     boot();
   }
 
   function lock() {
     sessionStorage.removeItem(AUTH_KEY);
+    me = null;
     pin = '';
     renderPinDots();
     $('#dashboard').classList.add('hidden');
     $('#lockScreen').classList.remove('hidden');
+  }
+
+  /* ================= STATUS ONLINE ================= */
+  async function loadMyStatus() {
+    if (!me) return;
+    try {
+      const all = await S.getProviderStatuses();
+      myOnline = all[me.id]?.online !== false;
+    } catch { myOnline = true; }
+    renderOnlineToggle();
+  }
+
+  function renderOnlineToggle() {
+    const btn = $('#onlineToggle');
+    btn.innerHTML = myOnline
+      ? '<span class="w-2.5 h-2.5 rounded-full bg-emerald-500 live-dot"></span> Online'
+      : '<span class="w-2.5 h-2.5 rounded-full bg-slate-400"></span> Offline';
+    btn.className = `flex items-center gap-2 text-sm font-bold rounded-xl px-3 py-2 border-2 transition ${myOnline ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-50 text-slate-500'}`;
+    $('#offlineBanner').classList.toggle('hidden', myOnline);
+  }
+
+  async function toggleOnline() {
+    const next = !myOnline;
+    try {
+      await S.setProviderStatus(me.id, next);
+      myOnline = next;
+      renderOnlineToggle();
+      toast(next ? 'Kamu online: siap menerima pesanan' : 'Kamu offline: pesanan baru dialihkan ke penyedia lain', next ? 'success' : 'info');
+    } catch (err) { toast(err.message, 'error'); }
   }
 
   function onKeydown(e) {
@@ -162,7 +208,7 @@
 
   function flashTitle(count) {
     clearInterval(titleTimer);
-    const base = 'Dashboard Mitra — PatunganPrint';
+    const base = 'Dashboard Penyedia — PatunganPrint';
     let on = false;
     titleTimer = setInterval(() => {
       document.title = (on = !on) ? `🔔 (${count}) Pesanan Baru!` : base;
@@ -179,12 +225,20 @@
   }
 
   /* ================= DATA & RENDER ================= */
-  async function boot() {
-    if (booted) return render();
-    booted = true;
+  // Pesanan lama tanpa providerId dianggap milik Mitra Pro pertama
+  const defaultPro = () => C.PROVIDERS.find((p) => p.type === 'pro')?.id;
+  const ownerOf = (o) => o.providerId || defaultPro();
+  const mine = () => (me ? orders.filter((o) => ownerOf(o) === me.id) : []);
+  const earningOf = (o) => o.pricing?.providerEarning ?? o.pricing?.mitraTotal ?? 0;
 
-    $('#mitraName').textContent = C.MITRA_NAME;
-    $('#modeLabel').textContent = S.mode === 'supabase' ? 'online (Supabase)' : 'mode lokal (1 browser)';
+  async function boot() {
+    if (booted) {
+      try { orders = await S.getOrders(); } catch { /* biarkan data lama */ }
+      seen.clear();
+      orders.forEach((o) => seen.add(o.code));
+      return render();
+    }
+    booted = true;
     $('#todayLabel').textContent = new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
     try {
@@ -201,10 +255,11 @@
   }
 
   async function onStoreChange(msg) {
+    if (msg?.type === 'provider:status') { loadMyStatus(); return; }
     try { orders = await S.getOrders(); }
     catch (err) { return toast(err.message, 'error'); }
-    const fresh = orders.filter((o) => !seen.has(o.code));
-    fresh.forEach((o) => seen.add(o.code));
+    const fresh = orders.filter((o) => !seen.has(o.code) && me && ownerOf(o) === me.id);
+    orders.forEach((o) => seen.add(o.code));
     if (msg?.type === 'orders:cleared') seen.clear();
 
     render(fresh.map((o) => o.code));
@@ -213,21 +268,22 @@
       playNewOrderSound();
       flashTitle(fresh.length);
       const o = fresh[0];
-      toast(`🔔 Pesanan baru ${o.code} dari ${o.customerName} · ${U.rupiah(o.pricing.mitraTotal)}`, 'violet');
+      toast(`🔔 Pesanan baru ${o.code} dari ${o.customerName} · ${U.rupiah(earningOf(o))}`, 'violet');
       if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
     }
   }
 
   function renderStats() {
-    const today = orders.filter((o) => U.isToday(o.createdAt));
+    const list = mine();
+    const today = list.filter((o) => U.isToday(o.createdAt));
     $('#statTotal').textContent = today.length;
-    $('#statPending').textContent = orders.filter((o) => o.status === 'paid' || o.status === 'printing').length;
-    $('#statRevenue').textContent = U.rupiah(today.reduce((s, o) => s + (o.pricing?.mitraTotal || 0), 0));
+    $('#statPending').textContent = list.filter((o) => o.status === 'paid' || o.status === 'printing').length;
+    $('#statRevenue').textContent = U.rupiah(today.reduce((s, o) => s + earningOf(o), 0));
   }
 
   function renderTabs() {
     $('#filterTabs').innerHTML = FILTERS.map((f) => {
-      const count = orders.filter(f.match).length;
+      const count = mine().filter(f.match).length;
       return `<button class="tab-btn ${filter === f.key ? 'is-active' : ''}" data-filter="${f.key}">${f.label}<span class="count">${count}</span></button>`;
     }).join('');
   }
@@ -263,6 +319,7 @@
         </ul>
       </div>` : '';
 
+    const routeBlock = o.routeReason ? `<p class="text-xs text-violet-700 bg-violet-50 rounded-lg px-2.5 py-2">🔀 ${esc(o.routeReason)}</p>` : '';
     const noteBlock = o.note ? `<p class="text-xs bg-amber-50 text-amber-800 rounded-lg px-2.5 py-2">📝 ${esc(o.note)}</p>` : '';
 
     return `
@@ -285,12 +342,13 @@
 
         ${docBlock}
         ${atkBlock}
+        ${routeBlock}
         ${noteBlock}
 
         <div class="mt-auto pt-3 border-t border-dashed border-violet-100 flex items-center justify-between">
           <div>
-            <p class="text-[11px] text-slate-400">Pendapatan mitra</p>
-            <p class="font-extrabold text-slate-800">${U.rupiah(o.pricing.mitraTotal)}</p>
+            <p class="text-[11px] text-slate-400">Pendapatanmu</p>
+            <p class="font-extrabold text-slate-800">${U.rupiah(earningOf(o))}</p>
           </div>
           <span class="text-[11px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-1 rounded-md">✓ Lunas QRIS</span>
         </div>
@@ -307,7 +365,7 @@
 
     const f = FILTERS.find((x) => x.key === filter);
     const q = search.toLowerCase();
-    const list = orders
+    const list = mine()
       .filter(f.match)
       .filter((o) => !q || o.code.toLowerCase().includes(q) || o.customerName.toLowerCase().includes(q));
 
@@ -350,6 +408,8 @@
 
   /* ================= EVENT ================= */
   function bindEvents() {
+    $('#onlineToggle').addEventListener('click', toggleOnline);
+
     $('#keypad').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-key]');
       if (btn) pressKey(btn.dataset.key);
@@ -405,11 +465,14 @@
 
   /* ================= INIT ================= */
   function init() {
-    $('#lockMitraName').textContent = C.MITRA_NAME;
     bindEvents();
     renderSoundToggle();
-    if (sessionStorage.getItem(AUTH_KEY) === '1') {
-      unlock();
+    $('#pinHint').innerHTML = C.PROVIDERS
+      .map((p) => `${C.PROVIDER_TYPES[p.type].icon} ${U.escapeHtml(p.name)}: <b>${p.pin}</b>`).join('<br>');
+
+    const saved = U.getProvider(sessionStorage.getItem(AUTH_KEY));
+    if (saved) {
+      unlock(saved);
       updateAudioBanner(); // setelah refresh, suara perlu 1x ketukan
     }
   }
